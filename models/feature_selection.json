@@ -1,0 +1,95 @@
+{
+  "mutual_info_ranking": [
+    {
+      "feature": "redshift",
+      "mutual_info": 0.8015
+    },
+    {
+      "feature": "r_i",
+      "mutual_info": 0.3056
+    },
+    {
+      "feature": "g_r",
+      "mutual_info": 0.2928
+    },
+    {
+      "feature": "i_z",
+      "mutual_info": 0.1929
+    },
+    {
+      "feature": "u_g",
+      "mutual_info": 0.1718
+    },
+    {
+      "feature": "z",
+      "mutual_info": 0.1447
+    },
+    {
+      "feature": "g",
+      "mutual_info": 0.1206
+    },
+    {
+      "feature": "i",
+      "mutual_info": 0.1097
+    },
+    {
+      "feature": "u",
+      "mutual_info": 0.1015
+    },
+    {
+      "feature": "r",
+      "mutual_info": 0.0757
+    },
+    {
+      "feature": "delta",
+      "mutual_info": 0.0451
+    },
+    {
+      "feature": "alpha",
+      "mutual_info": 0.0392
+    }
+  ],
+  "feature_selection_curve": [
+    {
+      "k_features": 4,
+      "test_f1_macro": 0.9611
+    },
+    {
+      "k_features": 6,
+      "test_f1_macro": 0.9627
+    },
+    {
+      "k_features": 8,
+      "test_f1_macro": 0.9623
+    },
+    {
+      "k_features": 10,
+      "test_f1_macro": 0.9618
+    },
+    {
+      "k_features": 12,
+      "test_f1_macro": 0.9615
+    }
+  ],
+  "selected_k": 8,
+  "selected_indices": [
+    5,
+    10,
+    9,
+    11,
+    8,
+    4,
+    1,
+    3
+  ],
+  "selected_features": [
+    "redshift",
+    "r_i",
+    "g_r",
+    "i_z",
+    "u_g",
+    "z",
+    "g",
+    "i"
+  ]
+}

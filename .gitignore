@@ -1,0 +1,15 @@
+# Python & virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# Large raw source CSV (full 99,927 cleaned rows are already in data/sdss_clean.csv)
+data/raw/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

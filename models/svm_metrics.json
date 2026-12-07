@@ -1,0 +1,39 @@
+{
+  "model_name": "SVM (RBF)",
+  "accuracy": 0.9693785649954968,
+  "precision_macro": 0.9686586767349556,
+  "recall_macro": 0.9614198806371165,
+  "f1_macro": 0.9646088838744791,
+  "f1_weighted": 0.9691477551737948,
+  "cv_f1_mean": 0.9655181901721189,
+  "cv_f1_std": 0.0018305393516639436,
+  "latency_ms_per_sample": 0.2089,
+  "best_params": {
+    "kernel": "rbf",
+    "C": 15.0,
+    "gamma": 0.1,
+    "features": "Top-8 MI"
+  },
+  "confusion_matrix": [
+    [
+      11636,
+      101,
+      152
+    ],
+    [
+      333,
+      3436,
+      9
+    ],
+    [
+      16,
+      1,
+      4302
+    ]
+  ],
+  "per_class_f1": {
+    "GALAXY": 0.9748,
+    "QSO": 0.9393,
+    "STAR": 0.9797
+  }
+}

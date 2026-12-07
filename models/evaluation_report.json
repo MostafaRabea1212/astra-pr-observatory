@@ -1,0 +1,433 @@
+{
+  "cleaning_report": {
+    "dataset_source": "Sloan Digital Sky Survey (SDSS DR17 \u2014 Stellar Classification)",
+    "rows_raw": 100000,
+    "rows_after_clean": 99927,
+    "rows_curated": 99927,
+    "nulls_raw": 0,
+    "duplicates_removed": 0,
+    "sentinel_anomalies_removed": 1,
+    "extreme_outliers_removed": 72,
+    "leakage_columns_dropped": [
+      "obj_ID",
+      "run_ID",
+      "rerun_ID",
+      "cam_col",
+      "field_ID",
+      "spec_obj_ID",
+      "plate",
+      "MJD",
+      "fiber_ID"
+    ],
+    "raw_features": [
+      "u",
+      "g",
+      "r",
+      "i",
+      "z",
+      "redshift",
+      "alpha",
+      "delta"
+    ],
+    "engineered_features": [
+      "u",
+      "g",
+      "r",
+      "i",
+      "z",
+      "redshift",
+      "alpha",
+      "delta",
+      "u_g",
+      "g_r",
+      "r_i",
+      "i_z"
+    ],
+    "class_distribution": {
+      "GALAXY": 59445,
+      "STAR": 21593,
+      "QSO": 18889
+    }
+  },
+  "split_info": {
+    "n_train": 79941,
+    "n_test": 19986,
+    "test_ratio": 0.2
+  },
+  "metrics_table": {
+    "SVM (RBF)": {
+      "accuracy": 0.9693785649954968,
+      "precision_macro": 0.9686586767349556,
+      "recall_macro": 0.9614198806371165,
+      "f1_macro": 0.9646088838744791,
+      "f1_weighted": 0.9691477551737948,
+      "cv_f1_mean": 0.9655181901721189,
+      "cv_f1_std": 0.0018305393516639436,
+      "latency_ms_per_sample": 0.2089,
+      "best_params": {
+        "kernel": "rbf",
+        "C": 15.0,
+        "gamma": 0.1,
+        "features": "Top-8 MI"
+      },
+      "confusion_matrix": [
+        [
+          11636,
+          101,
+          152
+        ],
+        [
+          333,
+          3436,
+          9
+        ],
+        [
+          16,
+          1,
+          4302
+        ]
+      ],
+      "per_class_f1": {
+        "GALAXY": 0.9748,
+        "QSO": 0.9393,
+        "STAR": 0.9797
+      },
+      "composite_score": 0.8416
+    },
+    "KNN": {
+      "accuracy": 0.9559191434003803,
+      "precision_macro": 0.9526011710814074,
+      "recall_macro": 0.9485682748834479,
+      "f1_macro": 0.9500761030496937,
+      "f1_weighted": 0.9558034468522733,
+      "cv_f1_mean": 0.9523928863152736,
+      "cv_f1_std": 0.0012593908532148746,
+      "latency_ms_per_sample": 0.0308,
+      "best_params": {
+        "n_neighbors": 5,
+        "weights": "distance",
+        "metric": "manhattan",
+        "features": "Top-8 MI"
+      },
+      "confusion_matrix": [
+        [
+          11471,
+          124,
+          294
+        ],
+        [
+          336,
+          3418,
+          24
+        ],
+        [
+          102,
+          1,
+          4216
+        ]
+      ],
+      "per_class_f1": {
+        "GALAXY": 0.964,
+        "QSO": 0.9338,
+        "STAR": 0.9524
+      },
+      "composite_score": 0.9415
+    },
+    "Logistic Regression": {
+      "accuracy": 0.9559191434003803,
+      "precision_macro": 0.9542010543669739,
+      "recall_macro": 0.9447925056508796,
+      "f1_macro": 0.9486576609557962,
+      "f1_weighted": 0.9553731088972591,
+      "cv_f1_mean": 0.950086780254016,
+      "cv_f1_std": 0.0022095105560029,
+      "latency_ms_per_sample": 0.0006,
+      "best_params": {
+        "C": 2.0,
+        "max_iter": 1000,
+        "features": "Top-8 MI"
+      },
+      "confusion_matrix": [
+        [
+          11515,
+          170,
+          204
+        ],
+        [
+          502,
+          3272,
+          4
+        ],
+        [
+          0,
+          1,
+          4318
+        ]
+      ],
+      "per_class_f1": {
+        "GALAXY": 0.9634,
+        "QSO": 0.9062,
+        "STAR": 0.9764
+      },
+      "composite_score": 0.9592
+    },
+    "Gaussian Naive Bayes": {
+      "accuracy": 0.9313019113379366,
+      "precision_macro": 0.9118220952809796,
+      "recall_macro": 0.9393697995906668,
+      "f1_macro": 0.923819320327336,
+      "f1_weighted": 0.9326915224862687,
+      "cv_f1_mean": 0.9223965576512325,
+      "cv_f1_std": 0.0026919701007745924,
+      "latency_ms_per_sample": 0.0002,
+      "best_params": {
+        "var_smoothing": 1e-09,
+        "features": "Top-8 MI"
+      },
+      "confusion_matrix": [
+        [
+          10892,
+          907,
+          90
+        ],
+        [
+          330,
+          3447,
+          1
+        ],
+        [
+          23,
+          22,
+          4274
+        ]
+      ],
+      "per_class_f1": {
+        "GALAXY": 0.9416,
+        "QSO": 0.8455,
+        "STAR": 0.9843
+      },
+      "composite_score": 0.937
+    }
+  },
+  "recommendation": {
+    "recommended_model": "Logistic Regression",
+    "composite_score": 0.9592,
+    "reason": "Logistic Regression achieved the highest composite score (0.959), combining 5-Fold CV Macro-F1 (95.01% \u00b1 0.22%), Test Accuracy (95.59%), and fast inference (0.0006 ms/object).",
+    "ranking": [
+      "Logistic Regression",
+      "KNN",
+      "Gaussian Naive Bayes",
+      "SVM (RBF)"
+    ]
+  },
+  "unsupervised_summary": {
+    "best_k": 3,
+    "best_silhouette": 0.4224950113023389,
+    "pca_cumulative_variance": [
+      0.38922010618073805,
+      0.5979481456361688,
+      0.693510485729716,
+      0.7765675452559215,
+      0.8474902414214542,
+      0.9113508910882142,
+      0.960891801584603,
+      0.9999999999999994,
+      0.9999999999999996,
+      0.9999999999999997,
+      0.9999999999999997,
+      0.9999999999999997
+    ],
+    "profiles": {
+      "0": {
+        "name": "Local Galactic Stellar Regime",
+        "description": "Near-zero redshift and balanced optical magnitudes \u2014 foreground Milky Way stars.",
+        "count": 31087,
+        "avg_redshift": 0.104,
+        "avg_r_mag": 17.33,
+        "avg_g_r": 0.78,
+        "dominant_class_check": "GALAXY",
+        "cluster_purity": 0.601
+      },
+      "1": {
+        "name": "Deep-Space High-Redshift Quasar Regime",
+        "description": "Extreme cosmological redshift with bright UV/blue spectral energy \u2014 distant active galactic nuclei.",
+        "count": 28884,
+        "avg_redshift": 1.2079,
+        "avg_r_mag": 20.95,
+        "avg_g_r": 0.309,
+        "dominant_class_check": "QSO",
+        "cluster_purity": 0.591
+      },
+      "2": {
+        "name": "Intermediate-Redshift Extragalactic Regime",
+        "description": "Moderate redshift and redder g\u2013r color indices \u2014 extended extragalactic galaxies.",
+        "count": 39956,
+        "avg_redshift": 0.477,
+        "avg_r_mag": 20.5,
+        "avg_g_r": 1.635,
+        "dominant_class_check": "GALAXY",
+        "cluster_purity": 0.854
+      }
+    }
+  },
+  "feature_selection": {
+    "mutual_info_ranking": [
+      {
+        "feature": "redshift",
+        "mutual_info": 0.8015
+      },
+      {
+        "feature": "r_i",
+        "mutual_info": 0.3056
+      },
+      {
+        "feature": "g_r",
+        "mutual_info": 0.2928
+      },
+      {
+        "feature": "i_z",
+        "mutual_info": 0.1929
+      },
+      {
+        "feature": "u_g",
+        "mutual_info": 0.1718
+      },
+      {
+        "feature": "z",
+        "mutual_info": 0.1447
+      },
+      {
+        "feature": "g",
+        "mutual_info": 0.1206
+      },
+      {
+        "feature": "i",
+        "mutual_info": 0.1097
+      },
+      {
+        "feature": "u",
+        "mutual_info": 0.1015
+      },
+      {
+        "feature": "r",
+        "mutual_info": 0.0757
+      },
+      {
+        "feature": "delta",
+        "mutual_info": 0.0451
+      },
+      {
+        "feature": "alpha",
+        "mutual_info": 0.0392
+      }
+    ],
+    "feature_selection_curve": [
+      {
+        "k_features": 4,
+        "test_f1_macro": 0.9611
+      },
+      {
+        "k_features": 6,
+        "test_f1_macro": 0.9627
+      },
+      {
+        "k_features": 8,
+        "test_f1_macro": 0.9623
+      },
+      {
+        "k_features": 10,
+        "test_f1_macro": 0.9618
+      },
+      {
+        "k_features": 12,
+        "test_f1_macro": 0.9615
+      }
+    ],
+    "selected_k": 8,
+    "selected_indices": [
+      5,
+      10,
+      9,
+      11,
+      8,
+      4,
+      1,
+      3
+    ],
+    "selected_features": [
+      "redshift",
+      "r_i",
+      "g_r",
+      "i_z",
+      "u_g",
+      "z",
+      "g",
+      "i"
+    ]
+  },
+  "image_metrics": {
+    "n_samples": 557,
+    "n_train": 445,
+    "n_test": 112,
+    "cnn_accuracy": 0.7946428571428571,
+    "cnn_f1": 0.7814068446830126,
+    "cnn_cm": [
+      [
+        40,
+        1,
+        0
+      ],
+      [
+        5,
+        29,
+        4
+      ],
+      [
+        3,
+        10,
+        20
+      ]
+    ],
+    "cnn_train_sec": 16.19,
+    "cnn_params": 63043,
+    "svm_accuracy": 0.7589285714285714,
+    "svm_f1": 0.7406945022425672,
+    "svm_cm": [
+      [
+        39,
+        2,
+        0
+      ],
+      [
+        5,
+        29,
+        4
+      ],
+      [
+        4,
+        12,
+        17
+      ]
+    ],
+    "knn_accuracy": 0.6785714285714286,
+    "knn_f1": 0.6521789712846623,
+    "knn_cm": [
+      [
+        37,
+        2,
+        2
+      ],
+      [
+        6,
+        26,
+        6
+      ],
+      [
+        4,
+        16,
+        13
+      ]
+    ],
+    "kmeans_silhouette": 0.18391847610473633
+  }
+}
