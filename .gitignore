@@ -13,3 +13,6 @@ data/raw/
 Thumbs.db
 .vscode/
 .idea/
+
+# Local archive backups
+docs.zip
