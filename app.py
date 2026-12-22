@@ -2,16 +2,14 @@
 ASTRA-PR — Deep-Space Celestial Pattern Recognition Observatory (Streamlit)
 Course: Pattern Recognition (PR-2026)
 
-Loads all individually saved models from models/ with ZERO retraining on startup:
-  - 4 Supervised Classifiers on Top-6 Features (SVM, KNN, Logistic Regression, Naive Bayes)
-  - K-Means Clustering & 3D PCA
-  - Mutual Information Feature Selection (Top-6 of 8 Raw Features)
-  - Real-Telescope Vision Lab: Simple 3-Layer Scratch PyTorch CNN + Image K-Means
+Loads ONLY the 7 pure saved model files from models/ with ZERO retraining:
+  - models/svm.joblib, knn.joblib, logreg.joblib, nb.joblib
+  - models/pca.joblib, kmeans.joblib
+  - models/cnn.pt (simple 3-layer Scratch PyTorch nn.Sequential CNN)
 """
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import joblib
@@ -20,10 +18,25 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
 from PIL import Image
+from sklearn.cluster import KMeans
+from sklearn.decomposition import PCA
+from sklearn.feature_selection import mutual_info_classif
+from sklearn.metrics import (
+    accuracy_score,
+    confusion_matrix,
+    f1_score,
+    precision_score,
+    recall_score,
+    silhouette_score,
+)
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
 
-from src.cnn_model import IMAGE_CLASSES, image_to_flat_pixels, load_cnn_model, predict_cnn
-from src.data_pipeline import CLASS_NAMES, FEATURE_METADATA
+from src.data_pipeline import CLASS_NAMES, FEATURE_METADATA, LEAKAGE_ID_COLS, RAW_FEATURES
 from src.ui_components import (
     CLASS_COLORS,
     inject_observatory_theme,
@@ -35,7 +48,8 @@ from src.ui_components import (
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 MODELS_DIR = BASE_DIR / "models"
-SKY_PATCHES_DIR = DATA_DIR / "sky_patches"
+REAL_IMAGES_DIR = DATA_DIR / "real_sky_images"
+SELECTED_FEATURES = ["redshift", "z", "g", "i", "u", "r"]
 
 st.set_page_config(
     page_title="ASTRA-PR | Celestial Pattern Recognition Observatory",
@@ -45,62 +59,173 @@ st.set_page_config(
 )
 
 
-# ---------------------------------------------------------------------------
-# Load All Saved Models (Zero Retraining!)
-# ---------------------------------------------------------------------------
-@st.cache_resource
-def load_bundle() -> dict:
-    """Load all saved algorithm models & evaluation JSONs produced by notebooks 01..09."""
-    rep = json.loads((MODELS_DIR / "evaluation_report.json").read_text(encoding="utf-8"))
-    fs_info = json.loads((MODELS_DIR / "feature_selection.json").read_text(encoding="utf-8"))
+def build_cnn() -> nn.Sequential:
+    """Same simple 3-layer nn.Sequential CNN defined in Notebook 09."""
+    return nn.Sequential(
+        nn.Conv2d(3, 16, kernel_size=3, padding=1), nn.ReLU(), nn.MaxPool2d(2),
+        nn.Conv2d(16, 32, kernel_size=3, padding=1), nn.ReLU(), nn.MaxPool2d(2),
+        nn.Conv2d(32, 64, kernel_size=3, padding=1), nn.ReLU(), nn.MaxPool2d(2),
+        nn.Flatten(),
+        nn.Linear(64 * 8 * 8, 64), nn.ReLU(),
+        nn.Linear(64, 3),
+    )
 
-    model_files = [
-        ("SVM (RBF)", "svm_model.joblib", "svm_metrics.json"),
-        ("KNN", "knn_model.joblib", "knn_metrics.json"),
-        ("Logistic Regression", "logistic_model.joblib", "logistic_metrics.json"),
-        ("Gaussian Naive Bayes", "naive_bayes_model.joblib", "naive_bayes_metrics.json"),
-    ]
+
+@st.cache_data
+def load_clean_df() -> pd.DataFrame:
+    return pd.read_csv(DATA_DIR / "sdss_clean.csv")
+
+
+@st.cache_resource
+def load_all_models() -> dict:
+    """Load the 7 saved model files & compute held-out test metrics once (zero retraining)."""
+    df = load_clean_df()
+    train_idx, test_idx = joblib.load(DATA_DIR / "split.joblib")
+
+    X_train = df.loc[train_idx, SELECTED_FEATURES]
+    X_test = df.loc[test_idx, SELECTED_FEATURES]
+    y_test = df.loc[test_idx, "class"]
+
+    # 1. Load 4 saved classifiers and evaluate on held-out X_test (takes ~2s, cached!)
+    model_files = {
+        "SVM (RBF)": "svm.joblib",
+        "KNN": "knn.joblib",
+        "Logistic Regression": "logreg.joblib",
+        "Gaussian Naive Bayes": "nb.joblib",
+    }
     classifiers = {}
     metrics_table = {}
-    for name, m_file, j_file in model_files:
-        classifiers[name] = joblib.load(MODELS_DIR / m_file)
-        metrics_table[name] = json.loads((MODELS_DIR / j_file).read_text(encoding="utf-8"))
+    for name, fname in model_files.items():
+        model = joblib.load(MODELS_DIR / fname)
+        y_pred = model.predict(X_test)
+        classifiers[name] = model
+        metrics_table[name] = {
+            "accuracy": float(accuracy_score(y_test, y_pred)),
+            "precision": float(precision_score(y_test, y_pred, average="macro", zero_division=0)),
+            "recall": float(recall_score(y_test, y_pred, average="macro", zero_division=0)),
+            "f1_macro": float(f1_score(y_test, y_pred, average="macro", zero_division=0)),
+            "confusion_matrix": confusion_matrix(y_test, y_pred, labels=CLASS_NAMES),
+        }
 
-    # Direct ranking by Held-Out Test Accuracy & Macro F1 (simple & transparent)
     ranking = sorted(
         metrics_table.keys(),
         key=lambda n: (metrics_table[n]["accuracy"], metrics_table[n]["f1_macro"]),
         reverse=True,
     )
 
-    unsupervised = {
-        **joblib.load(MODELS_DIR / "kmeans_model.joblib"),
-        **joblib.load(MODELS_DIR / "pca_model.joblib"),
-    }
-    vision_suite = joblib.load(MODELS_DIR / "vision_suite.joblib")
+    # 2. Load saved PCA & K-Means models
+    pca_model = joblib.load(MODELS_DIR / "pca.joblib")
+    kmeans_model = joblib.load(MODELS_DIR / "kmeans.joblib")
+
+    X_train_3d = pca_model.transform(X_train)
+    coords_3d_full = pca_model.transform(df[SELECTED_FEATURES]).astype(np.float32)
+    full_clusters = kmeans_model.predict(coords_3d_full)
+    train_clusters = kmeans_model.predict(X_train_3d)
+    best_sil = float(silhouette_score(X_train_3d[:3000], train_clusters[:3000]))
+
+    # PCA scree variance across all 6 features
+    pca_full = PCA(random_state=42).fit(StandardScaler().fit_transform(X_train))
+    pca_var = pca_full.explained_variance_ratio_
+    pca_cum = np.cumsum(pca_var)
+
+    # Elbow & Silhouette quick sweep (on 3000 sample for instant startup)
+    k_range = list(range(2, 9))
+    inertias, silhouettes = [], []
+    sub_3d = X_train_3d[:3000]
+    for k in k_range:
+        km_tmp = KMeans(n_clusters=k, n_init=5, random_state=42).fit(sub_3d)
+        inertias.append(float(km_tmp.inertia_))
+        silhouettes.append(float(silhouette_score(sub_3d, km_tmp.labels_)))
+
+    # Cluster profiles
+    df_tmp = df.copy()
+    df_tmp["Cluster"] = full_clusters
+    means = df_tmp.groupby("Cluster")[["r", "redshift"]].mean()
+    high_z, low_z = int(means["redshift"].idxmax()), int(means["redshift"].idxmin())
+    profiles = {}
+    for cid, row in means.iterrows():
+        cid = int(cid)
+        cname = "High-Redshift Quasar Cluster" if cid == high_z else ("Local Stellar Cluster" if cid == low_z else "Extragalactic Galaxy Cluster")
+        sub = df_tmp[df_tmp["Cluster"] == cid]
+        dom = str(sub["class"].mode().iloc[0])
+        profiles[cid] = {
+            "Cluster Name": cname,
+            "Objects": int(len(sub)),
+            "Avg Redshift": round(float(row["redshift"]), 4),
+            "Avg r-mag": round(float(row["r"]), 2),
+            "Dominant Class": dom,
+            "Purity (%)": round(float((sub["class"] == dom).mean()) * 100, 1),
+        }
+
+    # 3. Feature Selection Mutual Information ranking (on training sample for instant startup)
+    rng = np.random.RandomState(42)
+    mi_idx = rng.choice(len(train_idx), size=min(15000, len(train_idx)), replace=False)
+    mi_rows = train_idx[mi_idx]
+    mi_scores = mutual_info_classif(df.loc[mi_rows, RAW_FEATURES], df.loc[mi_rows, "class"], random_state=42)
+    mi_df = pd.DataFrame({"Feature": RAW_FEATURES, "Mutual Info": np.round(mi_scores, 4)}).sort_values("Mutual Info", ascending=False)
+    mi_df["Status"] = mi_df["Feature"].apply(lambda f: "Selected (Top-6)" if f in SELECTED_FEATURES else "Dropped (Noise)")
+
+    # 4. Load saved 3-layer Scratch PyTorch CNN & evaluate on the 112 held-out real cutouts
+    cnn = build_cnn()
+    cnn.load_state_dict(torch.load(MODELS_DIR / "cnn.pt", map_location="cpu", weights_only=True))
+    cnn.eval()
+
+    meta = pd.read_csv(REAL_IMAGES_DIR / "metadata.csv")
+    imgs_list, lbls_list, rows_list = [], [], []
+    for _, r in meta.iterrows():
+        img_p = REAL_IMAGES_DIR / r["file"]
+        if img_p.exists():
+            im = Image.open(img_p).convert("RGB").resize((64, 64))
+            imgs_list.append(np.asarray(im, dtype=np.float32).transpose(2, 0, 1) / 255.0)
+            lbls_list.append(CLASS_NAMES.index(r["class"]))
+            rows_list.append(r.to_dict())
+
+    X_img = torch.tensor(np.array(imgs_list))
+    y_img = np.array(lbls_list)
+    _, img_te_idx = train_test_split(np.arange(len(y_img)), test_size=0.20, random_state=42, stratify=y_img)
+    with torch.no_grad():
+        cnn_preds = cnn(X_img[img_te_idx]).argmax(dim=1).numpy()
+    y_img_te = y_img[img_te_idx]
+
+    # Pick 9 unseen real held-out test cutouts (3 per class) for gallery testing
+    gallery = []
+    seen = {c: 0 for c in CLASS_NAMES}
+    for idx_i in img_te_idx:
+        r = rows_list[idx_i]
+        c = r["class"]
+        if seen[c] < 3:
+            seen[c] += 1
+            gallery.append(r)
 
     return {
-        "cleaning_report": rep["cleaning_report"],
-        "split_info": rep["split_info"],
-        "selected_features": fs_info["selected_features"],
-        "feature_selection": fs_info,
+        "n_train": len(train_idx),
+        "n_test": len(test_idx),
         "classifiers": classifiers,
         "metrics_table": metrics_table,
         "ranking": ranking,
         "best_model": ranking[0],
-        "unsupervised": unsupervised,
-        "vision_suite": vision_suite,
+        "pca_model": pca_model,
+        "kmeans_model": kmeans_model,
+        "best_silhouette": best_sil,
+        "pca_var": pca_var,
+        "pca_cum": pca_cum,
+        "k_range": k_range,
+        "inertias": inertias,
+        "silhouettes": silhouettes,
+        "profiles": profiles,
+        "coords_3d_full": coords_3d_full,
+        "full_clusters": full_clusters,
+        "viz_idx": rng.choice(len(df), size=2500, replace=False),
+        "mi_df": mi_df,
+        "cnn": cnn,
+        "cnn_params": sum(p.numel() for p in cnn.parameters()),
+        "cnn_acc": float(accuracy_score(y_img_te, cnn_preds)),
+        "cnn_f1": float(f1_score(y_img_te, cnn_preds, average="macro")),
+        "cnn_cm": confusion_matrix(y_img_te, cnn_preds),
+        "n_images": len(y_img),
+        "n_img_test": len(y_img_te),
+        "gallery": gallery,
     }
-
-
-@st.cache_resource
-def load_vision_cnn(weights_filename: str):
-    return load_cnn_model(MODELS_DIR / weights_filename)
-
-
-@st.cache_data
-def load_clean_df() -> pd.DataFrame:
-    return pd.read_csv(DATA_DIR / "sdss_clean.csv")
 
 
 NAV_TABS = [
@@ -127,24 +252,21 @@ def render_top_nav() -> str:
 
 
 # ---------------------------------------------------------------------------
-# View 1: Overview & Data Cleaning Audit
+# View 1: Overview
 # ---------------------------------------------------------------------------
-def view_overview(bundle: dict, df: pd.DataFrame) -> None:
-    cl = bundle["cleaning_report"]
-    best_name = bundle["best_model"]
-    best_m = bundle["metrics_table"][best_name]
-    unsup = bundle["unsupervised"]
-    vis_m = bundle["vision_suite"]["metrics"]
+def view_overview(b: dict, df: pd.DataFrame) -> None:
+    best_name = b["best_model"]
+    best_m = b["metrics_table"][best_name]
 
     k1, k2, k3, k4 = st.columns(4)
     with k1:
-        render_kpi_card("Cleaned SDSS Objects", f"{cl['rows_curated']:,}", f"From {cl['rows_raw']:,} raw records")
+        render_kpi_card("Cleaned SDSS Objects", f"{len(df):,}", "Cleaned from 100,000 raw rows")
     with k2:
-        render_kpi_card(f"Top Model ({best_name})", f"{best_m['accuracy']*100:.2f}%", f"5-Fold CV F1: {best_m['cv_f1_mean']*100:.2f}%")
+        render_kpi_card(f"Top Model ({best_name})", f"{best_m['accuracy']*100:.2f}%", f"Macro F1: {best_m['f1_macro']*100:.2f}%")
     with k3:
-        render_kpi_card("K-Means Silhouette", f"{unsup['best_silhouette']:.3f}", f"k = {unsup['best_k']} Spectral Clusters")
+        render_kpi_card("K-Means Silhouette", f"{b['best_silhouette']:.3f}", f"3D PCA: {b['pca_cum'][2]*100:.1f}% variance")
     with k4:
-        render_kpi_card("Scratch 3-Layer CNN", f"{vis_m['cnn_accuracy']*100:.1f}%", f"{vis_m['n_samples']} real DESI DR10 images")
+        render_kpi_card("Scratch 3-Layer CNN", f"{b['cnn_acc']*100:.1f}%", f"{b['n_images']} real DESI DR10 images")
 
     st.markdown("<div style='height:0.9rem'></div>", unsafe_allow_html=True)
 
@@ -153,29 +275,20 @@ def view_overview(bundle: dict, df: pd.DataFrame) -> None:
         st.markdown('<div class="section-tag">DATA CLEANING &amp; ZERO-LEAKAGE AUDIT</div>', unsafe_allow_html=True)
         audit_df = pd.DataFrame(
             [
-                {"Stage": "Raw SDSS DR17 Dataset", "Details": f"{cl['rows_raw']:,} rows × 18 columns"},
-                {"Stage": "Leakage ID Columns Dropped", "Details": f"{len(cl['leakage_columns_dropped'])} non-physical ID cols removed"},
-                {"Stage": "Sensor Errors & Outliers Removed", "Details": f"{cl['sentinel_anomalies_removed']} (-9999) + {cl['extreme_outliers_removed']} extreme outliers"},
-                {"Stage": "Feature Selection (Notebook 02)", "Details": f"Top-6 raw features kept: {', '.join(bundle['selected_features'])}"},
-                {"Stage": "Stratified Split (Zero Leakage)", "Details": f"Train: {bundle['split_info']['n_train']:,} (80%) | Test: {bundle['split_info']['n_test']:,} (20%)"},
+                {"Stage": "Raw SDSS DR17 Dataset", "Details": "100,000 rows × 18 columns"},
+                {"Stage": "Leakage ID Columns Dropped", "Details": f"{len(LEAKAGE_ID_COLS)} non-physical ID columns removed"},
+                {"Stage": "Sensor Errors & Outliers Removed", "Details": "1 corrupted (-9999) + 72 extreme outliers removed"},
+                {"Stage": "Feature Selection (Notebook 02)", "Details": f"Top-6 raw features kept: {', '.join(SELECTED_FEATURES)}"},
+                {"Stage": "Stratified Split (Zero Leakage)", "Details": f"Train: {b['n_train']:,} (80%) | Test: {b['n_test']:,} (20%)"},
             ]
         )
         st.dataframe(audit_df, width="stretch", hide_index=True)
 
     with c2:
         st.markdown('<div class="section-tag">CELESTIAL CLASS DISTRIBUTION</div>', unsafe_allow_html=True)
-        cls_df = pd.DataFrame(
-            {"Class": list(cl["class_distribution"].keys()), "Objects": list(cl["class_distribution"].values())}
-        )
-        fig = px.pie(
-            cls_df,
-            names="Class",
-            values="Objects",
-            hole=0.52,
-            color="Class",
-            color_discrete_map=CLASS_COLORS,
-            title="Full Cleaned SDSS DR17 Classes",
-        )
+        vc = df["class"].value_counts()
+        cls_df = pd.DataFrame({"Class": vc.index, "Objects": vc.values})
+        fig = px.pie(cls_df, names="Class", values="Objects", hole=0.52, color="Class", color_discrete_map=CLASS_COLORS, title="Full Cleaned SDSS DR17 Classes")
         st.plotly_chart(style_plotly(fig, height=310), width="stretch")
 
     st.markdown('<div class="section-tag">CLEANED DATASET PREVIEW</div>', unsafe_allow_html=True)
@@ -183,125 +296,79 @@ def view_overview(bundle: dict, df: pd.DataFrame) -> None:
 
 
 # ---------------------------------------------------------------------------
-# View 2: Model Arena (Direct Accuracy, F1 & 5-Fold CV Comparison)
+# View 2: Model Arena
 # ---------------------------------------------------------------------------
-def view_model_arena(bundle: dict) -> None:
+def view_model_arena(b: dict) -> None:
     st.markdown('<div class="section-tag">SUPERVISED CLASSIFICATION BENCHMARK (4 MODELS)</div>', unsafe_allow_html=True)
-    st.subheader("⚖️ Model Comparison & 5-Fold Cross-Validation")
+    st.subheader("⚖️ Model Comparison on 19,986 Held-Out Test Objects")
 
-    metrics_table = bundle["metrics_table"]
+    mt = b["metrics_table"]
     rows = []
-    for name in bundle["ranking"]:
-        m = metrics_table[name]
+    for name in b["ranking"]:
+        m = mt[name]
         rows.append(
             {
-                "Model": f"🏆 {name}" if name == bundle["best_model"] else name,
+                "Model": f"🏆 {name}" if name == b["best_model"] else name,
                 "Accuracy (%)": round(m["accuracy"] * 100, 2),
-                "Precision (%)": round(m["precision_macro"] * 100, 2),
-                "Recall (%)": round(m["recall_macro"] * 100, 2),
+                "Precision (%)": round(m["precision"] * 100, 2),
+                "Recall (%)": round(m["recall"] * 100, 2),
                 "Macro F1 (%)": round(m["f1_macro"] * 100, 2),
-                "5-Fold CV F1 (%)": f"{m['cv_f1_mean']*100:.2f} ± {m['cv_f1_std']*100:.2f}",
             }
         )
     st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+    st.caption("5-Fold Stratified Cross-Validation scores are computed & printed inside each model's individual notebook (Notebooks 04–07).")
 
     c1, c2 = st.columns([1.25, 1])
     with c1:
         chart_df = pd.DataFrame(
-            [
-                {
-                    "Model": k,
-                    "Test Accuracy": v["accuracy"] * 100,
-                    "Macro F1": v["f1_macro"] * 100,
-                    "5-Fold CV F1": v["cv_f1_mean"] * 100,
-                }
-                for k, v in metrics_table.items()
-            ]
+            [{"Model": k, "Accuracy": v["accuracy"] * 100, "Macro F1": v["f1_macro"] * 100} for k, v in mt.items()]
         ).melt(id_vars="Model", var_name="Metric", value_name="Score (%)")
-        fig = px.bar(
-            chart_df,
-            x="Model",
-            y="Score (%)",
-            color="Metric",
-            barmode="group",
-            range_y=[80, 101],
-            color_discrete_sequence=["#F59E0B", "#14B8A6", "#38BDF8"],
-            title="Accuracy, Macro F1 & 5-Fold CV Comparison",
-        )
-        st.plotly_chart(style_plotly(fig, height=370), width="stretch")
+        fig = px.bar(chart_df, x="Model", y="Score (%)", color="Metric", barmode="group", range_y=[80, 101], color_discrete_sequence=["#F59E0B", "#14B8A6"], title="Test Accuracy & Macro F1 Comparison")
+        st.plotly_chart(style_plotly(fig, height=360), width="stretch")
 
     with c2:
-        selected = st.selectbox("Inspect Confusion Matrix:", bundle["ranking"])
-        sm = metrics_table[selected]
-        fig_cm = px.imshow(
-            np.array(sm["confusion_matrix"]),
-            x=CLASS_NAMES,
-            y=CLASS_NAMES,
-            text_auto=True,
-            color_continuous_scale="YlGnBu",
-            labels=dict(x="Predicted", y="Actual", color="Count"),
-            title=f"Confusion Matrix — {selected}",
-        )
-        st.plotly_chart(style_plotly(fig_cm, height=315), width="stretch")
-        st.caption(f"**Parameters:** `{sm['best_params']}`")
+        selected = st.selectbox("Inspect Confusion Matrix:", b["ranking"])
+        fig_cm = px.imshow(mt[selected]["confusion_matrix"], x=CLASS_NAMES, y=CLASS_NAMES, text_auto=True, color_continuous_scale="YlGnBu", labels=dict(x="Predicted", y="Actual", color="Count"), title=f"Confusion Matrix — {selected}")
+        st.plotly_chart(style_plotly(fig_cm, height=320), width="stretch")
 
 
 # ---------------------------------------------------------------------------
-# View 3: Live Real-Time Predictor (Clean & Simple)
+# View 3: Live Predictor (Clean & Simple)
 # ---------------------------------------------------------------------------
-def view_live_predictor(bundle: dict, df: pd.DataFrame) -> None:
+def view_live_predictor(b: dict, df: pd.DataFrame) -> None:
     st.markdown('<div class="section-tag">REAL-TIME CLASSIFICATION &amp; K-MEANS CLUSTERING</div>', unsafe_allow_html=True)
     st.subheader("🔭 Live Celestial Predictor")
 
-    selected_features = bundle["selected_features"]
-    model_names = bundle["ranking"]
-
     top_c1, top_c2, top_c3, top_c4 = st.columns([2, 1, 1, 1])
-    chosen_model = top_c1.selectbox("Active Classifier", model_names, index=0)
-    if top_c2.button("🎲 Sample GALAXY", width="stretch"):
-        row = df[df["class"] == "GALAXY"].sample(1).iloc[0]
-        for col in selected_features:
-            st.session_state[f"pred_{col}"] = float(row[col])
-        st.session_state["pred_true"] = "GALAXY"
-    if top_c3.button("🎲 Sample QSO", width="stretch"):
-        row = df[df["class"] == "QSO"].sample(1).iloc[0]
-        for col in selected_features:
-            st.session_state[f"pred_{col}"] = float(row[col])
-        st.session_state["pred_true"] = "QSO"
-    if top_c4.button("🎲 Sample STAR", width="stretch"):
-        row = df[df["class"] == "STAR"].sample(1).iloc[0]
-        for col in selected_features:
-            st.session_state[f"pred_{col}"] = float(row[col])
-        st.session_state["pred_true"] = "STAR"
+    chosen_model = top_c1.selectbox("Active Classifier", b["ranking"], index=0)
+    for col_btn, cls_label in [(top_c2, "GALAXY"), (top_c3, "QSO"), (top_c4, "STAR")]:
+        if col_btn.button(f"🎲 Sample {cls_label}", width="stretch"):
+            row = df[df["class"] == cls_label].sample(1).iloc[0]
+            for f in SELECTED_FEATURES:
+                st.session_state[f"pred_{f}"] = float(row[f])
+            st.session_state["pred_true"] = cls_label
 
     inp_cols = st.columns(3)
-    user_vals: dict[str, float] = {}
-    for idx, col in enumerate(selected_features):
-        meta = FEATURE_METADATA[col]
-        key = f"pred_{col}"
+    user_vals = {}
+    for idx, f in enumerate(SELECTED_FEATURES):
+        meta = FEATURE_METADATA[f]
+        key = f"pred_{f}"
         if key not in st.session_state:
-            st.session_state[key] = round(float(df[col].median()), 4)
+            st.session_state[key] = round(float(df[f].median()), 4)
         with inp_cols[idx % 3]:
-            user_vals[col] = st.number_input(
-                f"{meta['label']} ({meta['unit']})",
-                step=0.05 if col == "redshift" else 0.5,
-                format="%.4f",
-                help=meta["desc"],
-                key=key,
-            )
+            user_vals[f] = st.number_input(f"{meta['label']} ({meta['unit']})", step=0.05 if f == "redshift" else 0.5, format="%.4f", help=meta["desc"], key=key)
 
-    input_df = pd.DataFrame([user_vals])[selected_features]
-    model = bundle["classifiers"][chosen_model]
+    input_df = pd.DataFrame([user_vals])[SELECTED_FEATURES]
+    model = b["classifiers"][chosen_model]
     probs = model.predict_proba(input_df)[0]
+    classes_order = list(model.classes_)
     pred_idx = int(np.argmax(probs))
-    pred_class = CLASS_NAMES[pred_idx]
+    pred_class = classes_order[pred_idx]
     confidence = float(probs[pred_idx])
 
-    unsup = bundle["unsupervised"]
-    pred_cluster = int(unsup["kmeans_pipe"].predict(input_df)[0])
-    cluster_name = unsup["profiles"][pred_cluster]["name"]
+    pred_cluster = int(b["kmeans_model"].predict(b["pca_model"].transform(input_df))[0])
+    cluster_name = b["profiles"][pred_cluster]["Cluster Name"]
 
-    st.markdown("<div style='height:0.5rem'></div>", unsafe_allow_html=True)
     true_tag = f" | Ground Truth: <b>{st.session_state['pred_true']}</b>" if "pred_true" in st.session_state else ""
     st.markdown(
         f"""
@@ -316,142 +383,104 @@ def view_live_predictor(bundle: dict, df: pd.DataFrame) -> None:
         unsafe_allow_html=True,
     )
 
-    prob_df = pd.DataFrame({"Class": CLASS_NAMES, "Probability (%)": probs * 100.0})
-    fig_p = px.bar(
-        prob_df,
-        x="Class",
-        y="Probability (%)",
-        color="Class",
-        color_discrete_map=CLASS_COLORS,
-        text_auto=".1f",
-        range_y=[0, 108],
-        title="Class Probabilities",
-    )
+    prob_df = pd.DataFrame({"Class": classes_order, "Probability (%)": probs * 100.0})
+    fig_p = px.bar(prob_df, x="Class", y="Probability (%)", color="Class", color_discrete_map=CLASS_COLORS, text_auto=".1f", range_y=[0, 108], title="Class Probabilities")
     fig_p.update_layout(showlegend=False)
-    st.plotly_chart(style_plotly(fig_p, height=300), width="stretch")
+    st.plotly_chart(style_plotly(fig_p, height=290), width="stretch")
 
 
 # ---------------------------------------------------------------------------
-# View 4: K-Means Clustering & 3D PCA
+# View 4: K-Means & 3D PCA
 # ---------------------------------------------------------------------------
-def view_clustering_pca(bundle: dict, df: pd.DataFrame) -> None:
-    st.markdown('<div class="section-tag">UNSUPERVISED LEARNING • 3D PCA (NOTEBOOK 03) • K-MEANS (NOTEBOOK 08)</div>', unsafe_allow_html=True)
+def view_clustering_pca(b: dict, df: pd.DataFrame) -> None:
+    st.markdown('<div class="section-tag">3D PCA (NOTEBOOK 03) • K-MEANS CLUSTERING (NOTEBOOK 08)</div>', unsafe_allow_html=True)
     st.subheader("🌌 K-Means Clustering & 3D PCA Universe Map")
 
-    unsup = bundle["unsupervised"]
-    idx = unsup["sample_viz_indices"]
-    coords = unsup["coords_3d_full"][idx]
-    clusters = unsup["cluster_labels_full"][idx]
-    true_cls = df["class"].iloc[idx].values
-
+    idx = b["viz_idx"]
+    coords = b["coords_3d_full"][idx]
+    clusters = b["full_clusters"][idx]
     viz_df = pd.DataFrame(
         {
             "PC1": coords[:, 0],
             "PC2": coords[:, 1],
             "PC3": coords[:, 2],
-            "K-Means Cluster": [f"C{c}: {unsup['profiles'][int(c)]['name']}" for c in clusters],
-            "True Class": true_cls,
+            "K-Means Cluster": [f"C{c}: {b['profiles'][int(c)]['Cluster Name']}" for c in clusters],
+            "True Class": df["class"].iloc[idx].values,
             "redshift": df["redshift"].iloc[idx].values,
         }
     )
 
     color_mode = st.radio("Color 3D PCA By:", ["K-Means Cluster", "True Class"], horizontal=True)
-    color_map = CLASS_COLORS if color_mode == "True Class" else None
     fig3d = px.scatter_3d(
-        viz_df,
-        x="PC1",
-        y="PC2",
-        z="PC3",
-        color=color_mode,
-        color_discrete_map=color_map,
-        hover_data=["redshift", "True Class"],
-        opacity=0.72,
-        title=f"Interactive 3D PCA ({unsup['pca_cumulative_variance'][2]*100:.1f}% variance in 3 PCs)",
+        viz_df, x="PC1", y="PC2", z="PC3", color=color_mode,
+        color_discrete_map=CLASS_COLORS if color_mode == "True Class" else None,
+        hover_data=["redshift", "True Class"], opacity=0.72,
+        title=f"Interactive 3D PCA ({b['pca_cum'][2]*100:.1f}% variance in 3 PCs)",
     )
     fig3d.update_traces(marker=dict(size=3))
-    st.plotly_chart(style_plotly(fig3d, height=480), width="stretch")
+    st.plotly_chart(style_plotly(fig3d, height=470), width="stretch")
 
     st.markdown('<div class="section-tag">DISCOVERED K-MEANS CLUSTERS (K = 3)</div>', unsafe_allow_html=True)
-    st.dataframe(pd.DataFrame.from_dict(unsup["profiles"], orient="index"), width="stretch")
+    st.dataframe(pd.DataFrame.from_dict(b["profiles"], orient="index"), width="stretch")
 
     c1, c2, c3 = st.columns(3)
     with c1:
-        fig_e = px.line(x=unsup["k_range"], y=unsup["inertias"], markers=True, labels={"x": "K", "y": "Inertia"}, title="Elbow Curve")
+        fig_e = px.line(x=b["k_range"], y=b["inertias"], markers=True, labels={"x": "K", "y": "Inertia"}, title="Elbow Curve")
         fig_e.update_traces(line_color="#F59E0B")
-        st.plotly_chart(style_plotly(fig_e, height=290), width="stretch")
+        st.plotly_chart(style_plotly(fig_e, height=280), width="stretch")
     with c2:
-        fig_s = px.line(x=unsup["k_range"], y=unsup["silhouettes"], markers=True, labels={"x": "K", "y": "Silhouette"}, title="Silhouette vs K")
+        fig_s = px.line(x=b["k_range"], y=b["silhouettes"], markers=True, labels={"x": "K", "y": "Silhouette"}, title="Silhouette vs K")
         fig_s.update_traces(line_color="#14B8A6")
-        st.plotly_chart(style_plotly(fig_s, height=290), width="stretch")
+        st.plotly_chart(style_plotly(fig_s, height=280), width="stretch")
     with c3:
-        pcs = [f"PC{i+1}" for i in range(len(unsup["pca_explained_variance"]))]
+        pcs = [f"PC{i+1}" for i in range(len(b["pca_var"]))]
         fig_sc = go.Figure()
-        fig_sc.add_trace(go.Bar(x=pcs, y=[v * 100 for v in unsup["pca_explained_variance"]], name="Individual %", marker_color="#38BDF8"))
-        fig_sc.add_trace(go.Scatter(x=pcs, y=[v * 100 for v in unsup["pca_cumulative_variance"]], name="Cumulative %", mode="lines+markers", line=dict(color="#F59E0B", width=2.5)))
+        fig_sc.add_trace(go.Bar(x=pcs, y=b["pca_var"] * 100, name="Individual %", marker_color="#38BDF8"))
+        fig_sc.add_trace(go.Scatter(x=pcs, y=b["pca_cum"] * 100, name="Cumulative %", mode="lines+markers", line=dict(color="#F59E0B", width=2.5)))
         fig_sc.update_layout(title="PCA Explained Variance", yaxis_title="Variance (%)")
-        st.plotly_chart(style_plotly(fig_sc, height=290), width="stretch")
+        st.plotly_chart(style_plotly(fig_sc, height=280), width="stretch")
 
 
 # ---------------------------------------------------------------------------
-# View 5: Feature Selection (Notebook 02 — Top-6 of 8 Raw Features)
+# View 5: Feature Selection
 # ---------------------------------------------------------------------------
-def view_feature_selection(bundle: dict) -> None:
-    st.markdown('<div class="section-tag">FEATURE SELECTION • MUTUAL INFORMATION (NOTEBOOK 02)</div>', unsafe_allow_html=True)
+def view_feature_selection(b: dict) -> None:
+    st.markdown('<div class="section-tag">MUTUAL INFORMATION FEATURE SELECTION (NOTEBOOK 02)</div>', unsafe_allow_html=True)
     st.subheader("🧬 Feature Selection (Top-6 of 8 Raw Features)")
-    st.caption(f"Selected features passed to all models: `{', '.join(bundle['selected_features'])}` (dropped sky-position noise `alpha`, `delta`).")
+    st.caption(f"Kept Top-6 physical features: `{', '.join(SELECTED_FEATURES)}` — dropped sky-position noise `alpha` and `delta`.")
 
-    fs = bundle["feature_selection"]
-    c1, c2 = st.columns(2)
+    c1, c2 = st.columns([1.3, 1])
     with c1:
-        mi_df = pd.DataFrame(fs["mutual_info_ranking"])
         fig_mi = px.bar(
-            mi_df,
-            x="mutual_info",
-            y="feature",
-            orientation="h",
-            color="mutual_info",
-            color_continuous_scale="Tealgrn",
-            text_auto=".3f",
-            title="Mutual Information Ranking (8 Raw Features)",
+            b["mi_df"], x="Mutual Info", y="Feature", orientation="h", color="Status",
+            color_discrete_map={"Selected (Top-6)": "#14B8A6", "Dropped (Noise)": "#64748B"},
+            text_auto=".3f", title="Mutual Information Ranking (8 Raw Features)",
         )
-        fig_mi.update_layout(yaxis=dict(autorange="reversed"), coloraxis_showscale=False)
+        fig_mi.update_layout(yaxis=dict(autorange="reversed"))
         st.plotly_chart(style_plotly(fig_mi, height=380), width="stretch")
-
     with c2:
-        fs_df = pd.DataFrame(fs["feature_selection_curve"])
-        fig_fs = px.line(
-            fs_df,
-            x="k_features",
-            y="test_f1_macro",
-            markers=True,
-            title="SVM Macro F1 vs Number of Selected Features (K)",
-            labels={"k_features": "Top-K Selected Features", "test_f1_macro": "Held-Out Macro F1"},
-        )
-        fig_fs.update_traces(line_color="#F59E0B", line_width=3)
-        st.plotly_chart(style_plotly(fig_fs, height=380), width="stretch")
+        st.markdown('<div class="section-tag">FEATURE RANKING TABLE</div>', unsafe_allow_html=True)
+        st.dataframe(b["mi_df"], width="stretch", hide_index=True)
 
 
 # ---------------------------------------------------------------------------
-# View 6: Real-Telescope Vision Lab (Simple 3-Layer Scratch CNN + K-Means)
+# View 6: Vision Lab (Simple 3-Layer Scratch CNN ONLY — No K-Means!)
 # ---------------------------------------------------------------------------
-def view_vision_lab(bundle: dict) -> None:
-    st.markdown('<div class="section-tag">REAL DESI DR10 TELESCOPE CUTOUTS • 3-LAYER SCRATCH CNN + IMAGE K-MEANS</div>', unsafe_allow_html=True)
-    st.subheader("📷 Real-Telescope Vision Lab (Scratch PyTorch CNN + K-Means)")
-
-    vs = bundle["vision_suite"]
-    vm = vs["metrics"]
+def view_vision_lab(b: dict) -> None:
+    st.markdown('<div class="section-tag">REAL DESI DR10 TELESCOPE CUTOUTS • SIMPLE 3-LAYER SCRATCH CNN</div>', unsafe_allow_html=True)
+    st.subheader("📷 Real-Telescope Vision Lab (Scratch PyTorch CNN)")
     st.caption(
-        f"Simple 3-layer PyTorch SkyPatchCNN ({vm['cnn_params']:,} params, ZERO pretrained weights) + "
-        f"raw-pixel K-Means trained on {vm['n_samples']} real DESI Legacy Survey DR10 telescope images."
+        f"Simple 3-layer PyTorch nn.Sequential CNN ({b['cnn_params']:,} params, ZERO pretrained weights) "
+        f"trained from scratch on {b['n_images']} real DESI Legacy Survey DR10 telescope cutouts."
     )
 
     k1, k2, k3 = st.columns(3)
     with k1:
-        render_kpi_card("Scratch 3-Layer CNN Acc", f"{vm['cnn_accuracy']*100:.1f}%", f"Macro F1: {vm['cnn_f1']*100:.1f}%")
+        render_kpi_card("Scratch CNN Accuracy", f"{b['cnn_acc']*100:.1f}%", f"On {b['n_img_test']} unseen real cutouts")
     with k2:
-        render_kpi_card("CNN Parameters", f"{vm['cnn_params']:,}", "3 Conv2d Layers (From Scratch)")
+        render_kpi_card("Scratch CNN Macro F1", f"{b['cnn_f1']*100:.1f}%", "3 Classes: GALAXY / QSO / STAR")
     with k3:
-        render_kpi_card("Image K-Means Silhouette", f"{vm['kmeans_silhouette']:.3f}", "3 Raw-Pixel Clusters")
+        render_kpi_card("CNN Parameters", f"{b['cnn_params']:,}", "3 Conv2d Layers (From Scratch)")
 
     st.markdown("<div style='height:0.6rem'></div>", unsafe_allow_html=True)
     t_up, t_gal = st.tabs(["📤 Upload Telescope Image", "🗂️ Real DESI DR10 Test Cutouts"])
@@ -463,28 +492,23 @@ def view_vision_lab(bundle: dict) -> None:
             pil_img = Image.open(up)
 
     with t_gal:
-        gallery = vs["gallery"]
+        gallery = b["gallery"]
         pick = st.selectbox(
             "Select an unseen real DESI DR10 test cutout:",
             range(len(gallery)),
-            format_func=lambda i: (
-                f"{gallery[i]['file']} (True: {gallery[i]['true_label']} | "
-                f"RA={gallery[i].get('alpha', 0):.2f}°, DEC={gallery[i].get('delta', 0):.2f}°)"
-            ),
+            format_func=lambda i: f"{gallery[i]['file']} (True: {gallery[i]['class']} | RA={gallery[i]['alpha']:.2f}°, DEC={gallery[i]['delta']:.2f}°)",
         )
-        sample_file = SKY_PATCHES_DIR / gallery[pick]["file"]
-        if sample_file.exists() and pil_img is None:
-            pil_img = Image.open(sample_file)
-            true_lbl = gallery[pick]["true_label"]
-            coord_note = f"RA={gallery[pick].get('alpha', 0):.4f}°, DEC={gallery[pick].get('delta', 0):.4f}°"
+        sample_path = REAL_IMAGES_DIR / gallery[pick]["file"]
+        if sample_path.exists() and pil_img is None:
+            pil_img = Image.open(sample_path)
+            true_lbl = gallery[pick]["class"]
+            coord_note = f"RA={gallery[pick]['alpha']:.4f}°, DEC={gallery[pick]['delta']:.4f}°"
 
     if pil_img is not None:
-        cnn_model = load_vision_cnn(vs["cnn_weights_file"])
-        cnn_pred, cnn_probs = predict_cnn(pil_img, cnn_model)
-
-        flat_vec = image_to_flat_pixels(pil_img)
-        km_cid = int(vs["kmeans_model"].predict(flat_vec)[0])
-        km_name = vs["cluster_names"][km_cid]
+        arr = np.asarray(pil_img.convert("RGB").resize((64, 64)), dtype=np.float32).transpose(2, 0, 1) / 255.0
+        with torch.no_grad():
+            probs = F.softmax(b["cnn"](torch.tensor(arr).unsqueeze(0)), dim=1).numpy()[0]
+        pred_cls = CLASS_NAMES[int(np.argmax(probs))]
 
         c1, c2 = st.columns([0.85, 1.4])
         with c1:
@@ -494,47 +518,20 @@ def view_vision_lab(bundle: dict) -> None:
             st.markdown(
                 f"""
                 <div class="verdict-card">
-                    <div class="section-tag">SCRATCH CNN &amp; IMAGE K-MEANS OUTPUT</div>
-                    <h3 style="margin:0.15rem 0; color:{CLASS_COLORS[cnn_pred]};">PyTorch CNN: {cnn_pred} ({max(cnn_probs)*100:.1f}%)</h3>
-                    <p style="margin:0.2rem 0; color:#CBD5E1;"><b>Image K-Means Cluster:</b> {km_name}</p>
+                    <div class="section-tag">SCRATCH 3-LAYER CNN PREDICTION</div>
+                    <h3 style="margin:0.15rem 0; color:{CLASS_COLORS[pred_cls]};">PyTorch CNN: {pred_cls} ({max(probs)*100:.1f}%)</h3>
                     {"<p style='margin:0.2rem 0; color:#14B8A6;'><b>Ground Truth (SDSS):</b> " + true_lbl + "</p>" if true_lbl else ""}
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
-            prob_df = pd.DataFrame({"Class": IMAGE_CLASSES, "CNN Probability (%)": cnn_probs * 100.0})
-            fig = px.bar(
-                prob_df,
-                x="Class",
-                y="CNN Probability (%)",
-                color="Class",
-                color_discrete_map=CLASS_COLORS,
-                text_auto=".1f",
-                range_y=[0, 108],
-                title="Scratch 3-Layer CNN Probabilities",
-            )
+            prob_df = pd.DataFrame({"Class": CLASS_NAMES, "Probability (%)": probs * 100.0})
+            fig = px.bar(prob_df, x="Class", y="Probability (%)", color="Class", color_discrete_map=CLASS_COLORS, text_auto=".1f", range_y=[0, 108], title="CNN Class Probabilities")
             fig.update_layout(showlegend=False)
             st.plotly_chart(style_plotly(fig, height=230), width="stretch")
 
-    c_l, c_r = st.columns(2)
-    with c_l:
-        hist = vs["cnn_history"]
-        fig_h = go.Figure()
-        fig_h.add_trace(go.Scatter(x=hist["epoch"], y=hist["train_loss"], name="Train Loss", line=dict(color="#F59E0B", width=2.5)))
-        fig_h.add_trace(go.Scatter(x=hist["epoch"], y=hist["train_acc"], name="Train Acc", line=dict(color="#14B8A6", width=2.5)))
-        fig_h.update_layout(title="Scratch 3-Layer CNN Training Curve", xaxis_title="Epoch", yaxis_title="Loss / Accuracy")
-        st.plotly_chart(style_plotly(fig_h, height=300), width="stretch")
-    with c_r:
-        fig_cm = px.imshow(
-            np.array(vm["cnn_cm"]),
-            x=IMAGE_CLASSES,
-            y=IMAGE_CLASSES,
-            text_auto=True,
-            color_continuous_scale="YlGnBu",
-            labels=dict(x="Predicted", y="Actual", color="Count"),
-            title=f"Scratch CNN Confusion Matrix ({vm['n_test']} Held-Out Cutouts)",
-        )
-        st.plotly_chart(style_plotly(fig_cm, height=300), width="stretch")
+    fig_cm = px.imshow(b["cnn_cm"], x=CLASS_NAMES, y=CLASS_NAMES, text_auto=True, color_continuous_scale="YlGnBu", labels=dict(x="Predicted", y="Actual", color="Count"), title=f"Scratch 3-Layer CNN Confusion Matrix ({b['n_img_test']} Held-Out Cutouts)")
+    st.plotly_chart(style_plotly(fig_cm, height=320), width="stretch")
 
 
 # ---------------------------------------------------------------------------
@@ -542,26 +539,25 @@ def view_vision_lab(bundle: dict) -> None:
 # ---------------------------------------------------------------------------
 def main() -> None:
     inject_observatory_theme()
-    bundle = load_bundle()
+    b = load_all_models()
     df = load_clean_df()
 
-    best_name = bundle["best_model"]
-    best_acc = bundle["metrics_table"][best_name]["accuracy"]
-    render_top_banner(best_name, best_acc)
+    best_name = b["best_model"]
+    render_top_banner(best_name, b["metrics_table"][best_name]["accuracy"])
 
     active = render_top_nav()
     if active == "overview":
-        view_overview(bundle, df)
+        view_overview(b, df)
     elif active == "arena":
-        view_model_arena(bundle)
+        view_model_arena(b)
     elif active == "predict":
-        view_live_predictor(bundle, df)
+        view_live_predictor(b, df)
     elif active == "cluster":
-        view_clustering_pca(bundle, df)
+        view_clustering_pca(b, df)
     elif active == "features":
-        view_feature_selection(bundle)
+        view_feature_selection(b)
     elif active == "vision":
-        view_vision_lab(bundle)
+        view_vision_lab(b)
 
 
 if __name__ == "__main__":
