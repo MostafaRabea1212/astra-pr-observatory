@@ -118,7 +118,7 @@ def load_all_models() -> dict:
     kmeans_model = joblib.load(MODELS_DIR / "kmeans.joblib")
 
     X_train_3d = pca_model.transform(X_train)
-    coords_3d_full = pca_model.transform(df[SELECTED_FEATURES]).astype(np.float32)
+    coords_3d_full = pca_model.transform(df[SELECTED_FEATURES])
     full_clusters = kmeans_model.predict(coords_3d_full)
     train_clusters = kmeans_model.predict(X_train_3d)
     best_sil = float(silhouette_score(X_train_3d[:3000], train_clusters[:3000]))
