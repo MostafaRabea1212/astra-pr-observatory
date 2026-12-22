@@ -1,37 +1,35 @@
 {
   "model_name": "Gaussian Naive Bayes",
-  "accuracy": 0.9313019113379366,
-  "precision_macro": 0.9118220952809796,
-  "recall_macro": 0.9393697995906668,
-  "f1_macro": 0.923819320327336,
-  "f1_weighted": 0.9326915224862687,
-  "cv_f1_mean": 0.9223965576512325,
-  "cv_f1_std": 0.0026919701007745924,
-  "latency_ms_per_sample": 0.0002,
+  "accuracy": 0.9229960972680876,
+  "precision_macro": 0.9042706036295436,
+  "recall_macro": 0.9257026760388335,
+  "f1_macro": 0.913939731046803,
+  "cv_f1_mean": 0.9139825244697397,
+  "cv_f1_std": 0.0029886745075662284,
+  "latency_ms_per_sample": 0.0003,
   "best_params": {
-    "var_smoothing": 1e-09,
-    "features": "Top-8 MI"
+    "var_smoothing": 1e-09
   },
   "confusion_matrix": [
     [
-      10892,
-      907,
-      90
+      10875,
+      926,
+      88
     ],
     [
-      330,
-      3447,
+      483,
+      3294,
       1
     ],
     [
-      23,
-      22,
-      4274
+      27,
+      14,
+      4278
     ]
   ],
   "per_class_f1": {
-    "GALAXY": 0.9416,
-    "QSO": 0.8455,
-    "STAR": 0.9843
+    "GALAXY": 0.9345,
+    "QSO": 0.8223,
+    "STAR": 0.985
   }
 }

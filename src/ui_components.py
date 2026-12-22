@@ -1,11 +1,10 @@
 """
-Bespoke 'Deep-Space Observatory Command Deck' UI styling, top horizontal navigation,
-and custom Plotly dark-editorial charts.
+Bespoke 'Deep-Space Observatory Command Deck' UI styling, top banner,
+KPI cards, and Plotly dark styling.
 """
 
 from __future__ import annotations
 
-import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
@@ -17,7 +16,7 @@ CLASS_COLORS = {
 
 
 def inject_observatory_theme() -> None:
-    """Apply bespoke Observatory editorial theme and hide stock Streamlit chrome/sidebar."""
+    """Apply bespoke Observatory editorial theme and hide stock Streamlit sidebar."""
     st.markdown(
         """
         <style>
@@ -136,15 +135,15 @@ def inject_observatory_theme() -> None:
     )
 
 
-def render_top_banner(champ_name: str, champ_acc: float) -> None:
+def render_top_banner(best_name: str, best_acc: float) -> None:
     st.markdown(
         f"""
         <div class="obs-banner">
             <div>
                 <p class="obs-title">✦ ASTRA-<span>PR</span> &nbsp;|&nbsp; Deep-Space Pattern Recognition Observatory</p>
-                <p class="obs-sub">Sloan Digital Sky Survey (SDSS DR17) • 4 Leak-Free Classifiers • K-Means &amp; 3D PCA • Feature Selection • Handcrafted Vision Lab</p>
+                <p class="obs-sub">SDSS DR17 (99,927 Objects) • 4 Classifiers • Feature Selection &amp; 3D PCA • K-Means • Scratch PyTorch CNN</p>
             </div>
-            <div class="obs-badge">AUTO-RECOMMENDED: {champ_name} ({champ_acc*100:.2f}%)</div>
+            <div class="obs-badge">TOP MODEL: {best_name} ({best_acc*100:.2f}%)</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -174,36 +173,3 @@ def style_plotly(fig: go.Figure, height: int = 370) -> go.Figure:
         margin=dict(l=20, r=20, t=48, b=24),
     )
     return fig
-
-
-def plot_spectral_radar(values_dict: dict[str, float], class_means: pd.DataFrame) -> go.Figure:
-    """Compare an object's 5 optical bands (u, g, r, i, z) against Star/Galaxy/Quasar means."""
-    bands = ["u", "g", "r", "i", "z"]
-    fig = go.Figure()
-    for cls_name in ["GALAXY", "QSO", "STAR"]:
-        vals = [float(class_means.loc[cls_name, b]) for b in bands]
-        fig.add_trace(
-            go.Scatterpolar(
-                r=vals + [vals[0]],
-                theta=bands + [bands[0]],
-                name=f"{cls_name} Avg",
-                line=dict(color=CLASS_COLORS[cls_name], dash="dot", width=2),
-                opacity=0.75,
-            )
-        )
-    u_vals = [float(values_dict[b]) for b in bands]
-    fig.add_trace(
-        go.Scatterpolar(
-            r=u_vals + [u_vals[0]],
-            theta=bands + [bands[0]],
-            name="★ Observed Object",
-            fill="toself",
-            fillcolor="rgba(245, 158, 11, 0.22)",
-            line=dict(color="#F59E0B", width=3),
-        )
-    )
-    fig.update_layout(
-        polar=dict(bgcolor="rgba(7,11,20,0.7)", radialaxis=dict(visible=True, gridcolor="rgba(148,163,184,0.2)")),
-        title="Optical Spectral Fingerprint (u-g-r-i-z Magnitudes)",
-    )
-    return style_plotly(fig, height=340)

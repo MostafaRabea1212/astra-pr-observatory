@@ -1,39 +1,37 @@
 {
   "model_name": "KNN",
-  "accuracy": 0.9559191434003803,
-  "precision_macro": 0.9526011710814074,
-  "recall_macro": 0.9485682748834479,
-  "f1_macro": 0.9500761030496937,
-  "f1_weighted": 0.9558034468522733,
-  "cv_f1_mean": 0.9523928863152736,
-  "cv_f1_std": 0.0012593908532148746,
-  "latency_ms_per_sample": 0.0308,
+  "accuracy": 0.9630241168818173,
+  "precision_macro": 0.959033924751194,
+  "recall_macro": 0.9586391072279076,
+  "f1_macro": 0.9584149147397779,
+  "cv_f1_mean": 0.9576263582272302,
+  "cv_f1_std": 0.001459041459009184,
+  "latency_ms_per_sample": 0.0175,
   "best_params": {
     "n_neighbors": 5,
     "weights": "distance",
-    "metric": "manhattan",
-    "features": "Top-8 MI"
+    "metric": "manhattan"
   },
   "confusion_matrix": [
     [
-      11471,
-      124,
-      294
+      11501,
+      120,
+      268
     ],
     [
-      336,
-      3418,
-      24
+      300,
+      3471,
+      7
     ],
     [
-      102,
-      1,
-      4216
+      44,
+      0,
+      4275
     ]
   ],
   "per_class_f1": {
-    "GALAXY": 0.964,
-    "QSO": 0.9338,
-    "STAR": 0.9524
+    "GALAXY": 0.9692,
+    "QSO": 0.9421,
+    "STAR": 0.964
   }
 }
